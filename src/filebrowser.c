@@ -461,8 +461,28 @@ static void detect_storage_drives(struct ui_filebrowser *fb, const struct ui_fil
     if (fb->drive_count == 1 && fb->drives[0].path[0] == '/' && strcmp(fb->drives[0].path, "/data") == 0) {
         struct stat st;
         if (stat("/data", &st) != 0 && stat("/media", &st) != 0) {
-            // Running on host/Mac: fallback to local test sandbox
             fb->drive_count = 0;
+#ifdef MMLSTUDIO_DESKTOP
+            char cwd_buf[UI_FB_MAX_PATH];
+            if (getcwd(cwd_buf, sizeof cwd_buf)) {
+                struct ui_fb_drive *d1 = &fb->drives[fb->drive_count++];
+                snprintf(d1->path, sizeof d1->path, "%s", cwd_buf);
+                normalize_path(d1->path);
+                snprintf(d1->name, sizeof d1->name, "Workspace (%s)", d1->path);
+                d1->is_removable = 1;
+                snprintf(fb->external_path, sizeof fb->external_path, "%s", d1->path);
+            }
+            const char *home = getenv("HOME");
+            if (home && home[0]) {
+                struct ui_fb_drive *d2 = &fb->drives[fb->drive_count++];
+                snprintf(d2->path, sizeof d2->path, "%s", home);
+                normalize_path(d2->path);
+                snprintf(d2->name, sizeof d2->name, "Home (%s)", d2->path);
+                d2->is_removable = 0;
+                snprintf(fb->internal_path, sizeof fb->internal_path, "%s", d2->path);
+            }
+#else
+            // Running on host/Mac: fallback to local test sandbox
             struct ui_fb_drive *d1 = &fb->drives[fb->drive_count++];
             snprintf(d1->path, sizeof d1->path, "build/test_fb/media/MPC");
             snprintf(d1->name, sizeof d1->name, "SD Card (MPC)");
@@ -474,6 +494,7 @@ static void detect_storage_drives(struct ui_filebrowser *fb, const struct ui_fil
             snprintf(d2->name, sizeof d2->name, "Internal (/data)");
             d2->is_removable = 0;
             snprintf(fb->internal_path, sizeof fb->internal_path, "%s", d2->path);
+#endif
         }
     }
 }
@@ -997,9 +1018,11 @@ int ui_filebrowser(struct ui *u, int x, int y, int w, int h, struct ui_filebrows
         ui_text(u, mx + 162, my + 98, "B3: DELETE", 0xffffff, 1);
 
         if (in) {
-            if (input_down(in, IN_B1)) {
+            int c_b1 = in->mouse_down && ui_mouse_in_rect(in, mx + 16, my + 90, 110, 26);
+            int c_b3 = in->mouse_down && ui_mouse_in_rect(in, mx + 146, my + 90, 110, 26);
+            if (input_down(in, IN_B1) || c_b1) {
                 fb->state = UI_FB_STATE_BROWSE;
-            } else if (input_down(in, IN_B3) || in->encoder_press) {
+            } else if (input_down(in, IN_B3) || in->encoder_press || c_b3) {
                 ui_filebrowser_delete(fb);
                 fb->state = UI_FB_STATE_BROWSE;
             }
@@ -1015,18 +1038,26 @@ int ui_filebrowser(struct ui *u, int x, int y, int w, int h, struct ui_filebrows
         struct menu_act acts[10];
         int nacts = build_actions(fb, acts, 10);
 
+        int mw = 220, mh = 22 + nacts * 20;
+        if (mh > 190) mh = 190;
+        int mx = (UI_W - mw) / 2;
+        int my = 28 + (190 - mh) / 2;
+        int row_y = my + 20;
+        int sw = (UI_W - 16) / 3;
+
         if (in) {
             if (in->encoder) {
                 fb->menu_cursor += in->encoder;
                 if (fb->menu_cursor < 0) fb->menu_cursor = nacts - 1;
                 if (fb->menu_cursor >= nacts) fb->menu_cursor = 0;
             }
-            if (input_down(in, IN_B1)) {
+            if (input_down(in, IN_B1) || (in->mouse_down && ui_mouse_in_rect(in, 4, 2, sw, 22))) {
                 fb->state = UI_FB_STATE_BROWSE;
                 return UI_FB_ACTIVE;
             }
             for (int p = 0; p < nacts && p < 16; p++) {
-                if (in->pad_hit[p] >= 0) {
+                int mhit = in->mouse_down && ui_mouse_in_rect(in, mx + 4, row_y + p * 20, mw - 8, 20);
+                if (in->pad_hit[p] >= 0 || mhit) {
                     fb->menu_cursor = p;
                     in = NULL;
                     break;
@@ -1034,17 +1065,11 @@ int ui_filebrowser(struct ui *u, int x, int y, int w, int h, struct ui_filebrows
             }
         }
 
-        int mw = 220, mh = 22 + nacts * 20;
-        if (mh > 190) mh = 190;
-        int mx = (UI_W - mw) / 2;
-        int my = 28 + (190 - mh) / 2;
-
         ui_box(u, mx, my, mw, mh, (struct ui_paint){
             .fill_set = 1, .fill = st.box, .border_set = 1, .border = st.highlight, .border_px = 1
         });
         ui_text(u, mx + 10, my + 6, "FILE ACTIONS", st.highlight, 1);
 
-        int row_y = my + 20;
         int chosen_act = 0;
 
         for (int i = 0; i < nacts; i++) {
@@ -1148,6 +1173,24 @@ int ui_filebrowser(struct ui *u, int x, int y, int w, int h, struct ui_filebrows
 
     // Normal Browsing State
     if (in) {
+        int sw = (UI_W - 16) / 3;
+        int m_b1 = in->mouse_down && ui_mouse_in_rect(in, 4, 2, sw, 22);
+        int m_b2 = in->mouse_down && ui_mouse_in_rect(in, 4 + (sw + 4), 2, sw, 22);
+        int m_b3 = in->mouse_down && ui_mouse_in_rect(in, 4 + 2 * (sw + 4), 2, sw, 22);
+        int m_activate = 0;
+
+        int list_y = 46;
+        int list_w = UI_W - 16;
+        int list_h = ROW_COUNT * st.row_h;
+        if (in->mouse_down && fb->count > 0 && ui_mouse_in_rect(in, 4, list_y, list_w, list_h)) {
+            int rel = (in->mouse_y - list_y) / st.row_h;
+            int idx = fb->scroll_offset + rel;
+            if (idx >= 0 && idx < fb->count && rel >= 0 && rel < ROW_COUNT) {
+                if (fb->cursor == idx) m_activate = 1;
+                else fb->cursor = idx;
+            }
+        }
+
         if (in->encoder && fb->count > 0) {
             fb->cursor += in->encoder;
             if (fb->cursor < 0) fb->cursor = 0;
@@ -1158,7 +1201,7 @@ int ui_filebrowser(struct ui *u, int x, int y, int w, int h, struct ui_filebrows
         if (input_down(in, IN_PLUS) && fb->cursor + 1 < fb->count) fb->cursor++;
 
         // Soft Key B1: BACK, or UP / EXIT (or Shift: SET DEFAULT / MKDIR)
-        if (input_down(in, IN_B1)) {
+        if (input_down(in, IN_B1) || m_b1) {
             if (fb->options & UI_FB_OPT_BACK) {
                 return UI_FB_CANCEL;
             }
@@ -1184,7 +1227,7 @@ int ui_filebrowser(struct ui *u, int x, int y, int w, int h, struct ui_filebrows
         }
 
         // Soft Key B2: ACTIONS Menu (or Shift: PASTE)
-        if (input_down(in, IN_B2) && fb->cwd[0] != '\0') {
+        if ((input_down(in, IN_B2) || m_b2) && fb->cwd[0] != '\0') {
             if (shift && (fb->options & UI_FB_OPT_PASTE) && fb->clip_op != UI_FB_CLIP_NONE) {
                 ui_filebrowser_paste(fb);
             } else {
@@ -1194,7 +1237,7 @@ int ui_filebrowser(struct ui *u, int x, int y, int w, int h, struct ui_filebrows
         }
 
         // Soft Key B3: OPEN / SELECT (or Shift: TOGGLE DOTFILES)
-        if (input_down(in, IN_B3)) {
+        if (input_down(in, IN_B3) || m_b3) {
             if (shift) {
                 if (fb->cwd[0] != '\0' && (fb->options & UI_FB_OPT_TOGGLE_DOTFILES)) {
                     fb->hide_dotfiles = !fb->hide_dotfiles;
@@ -1232,8 +1275,8 @@ int ui_filebrowser(struct ui *u, int x, int y, int w, int h, struct ui_filebrows
             }
         }
 
-        // Encoder Press: Enter folder or Select file
-        if (in->encoder_press && fb->count > 0 && fb->cursor >= 0 && fb->cursor < fb->count) {
+        // Encoder Press or double/second click on row: Enter folder or Select file
+        if ((in->encoder_press || m_activate) && fb->count > 0 && fb->cursor >= 0 && fb->cursor < fb->count) {
             struct ui_fb_entry *e = &fb->entries[fb->cursor];
             if (e->is_drive) {
                 snprintf(fb->cwd, sizeof fb->cwd, "%s", fb->drives[fb->cursor].path);

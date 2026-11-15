@@ -25,6 +25,8 @@ struct input_dev {
     int knob_init[3];  // 1 once initial position has been established
     int fader_init;    // 1 once initial position has been established
     int main_init;     // 1 once initial position has been established
+    int midi_note_down[128];
+    int midi_cc[128];
 };
 
 struct input {
@@ -37,6 +39,7 @@ struct input {
     int knob_moved[3];
     int knob[3];       // absolute 0..127 when knob_moved
     int knob_pos[3];
+    int knob_delta[3]; // relative signed steps from UI buttons, mouse wheel/drag on K1..K3
     int fader_moved, fader, fader_pos;
     int main_moved, main, main_pos;
     int pad_hit[16];      // velocity, or -1
@@ -45,7 +48,34 @@ struct input {
     int pad_down[16];
     int pad_vel[16];
     int pad_at[16];
+
+    // External chromatic MIDI keyboard / controller events (0..127)
+    int midi_note_on[128];   // velocity 1..127 on note-on edge this frame, or -1
+    int midi_note_off[128];  // 1 on note-off edge this frame
+    int midi_note_down[128]; // 1 while key is held
+    int midi_cc_moved[128];  // 1 when CC changed this frame
+    int midi_cc[128];        // 0..127 CC value
+
+    // Desktop mouse & keyboard events (in 320x240 logical screen space; mouse_y >= 240 is dock)
+    int mouse_x, mouse_y;
+    int mouse_down;          // 1 on left-button press edge
+    int mouse_up;            // 1 on left-button release edge
+    int mouse_held;          // 1 while left-button held
+    int mouse_rdown;         // 1 on right-button press edge
+    int mouse_wheel;         // signed scroll steps at cursor
+
+    // Desktop keyboard text input for ui_text_editor
+    char text_input[16];     // ASCII characters typed this frame
+    int key_backspace;       // 1 on Backspace press
+    int key_return;          // 1 on Return/Enter press
+    int key_escape;          // 1 on Escape press
 };
+
+static inline int ui_mouse_in_rect(const struct input *in, int x, int y, int w, int h) {
+    if (!in) return 0;
+    return in->mouse_x >= x && in->mouse_x < x + w &&
+           in->mouse_y >= y && in->mouse_y < y + h;
+}
 
 struct parser {
     unsigned char msg[3];

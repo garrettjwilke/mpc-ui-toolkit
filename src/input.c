@@ -27,6 +27,9 @@ int input_down(const struct input *f, int button) {
 void input_begin(struct input *f, const struct input_dev *d) {
     memset(f, 0, sizeof *f);
     for (int i = 0; i < 16; i++) f->pad_hit[i] = f->pad_pressure[i] = -1;
+    for (int i = 0; i < 128; i++) f->midi_note_on[i] = -1;
+    f->mouse_x = -1;
+    f->mouse_y = -1;
     if (!d) return;
     f->held = d->held;
     if (d->shift) f->held |= 1u << IN_SHIFT;
@@ -38,6 +41,10 @@ void input_begin(struct input *f, const struct input_dev *d) {
         f->pad_down[i] = d->pad_down[i];
         f->pad_vel[i] = d->pad_vel[i];
         f->pad_at[i] = d->pad_at[i];
+    }
+    for (int i = 0; i < 128; i++) {
+        f->midi_note_down[i] = d->midi_note_down[i];
+        f->midi_cc[i] = d->midi_cc[i];
     }
 }
 

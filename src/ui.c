@@ -85,10 +85,11 @@ static int text_px_h(int scale) {
 }
 
 int ui_button(struct ui *u, int x, int y, int w, int h, const char *label, struct ui_button st, const struct input *in) {
+    int mouse_hit = in && in->mouse_down && ui_mouse_in_rect(in, x, y, w, h);
     struct ui_paint p = {.fill_set = 1, .fill = st.fill};
-    if (st.highlighted) {
+    if (st.highlighted || mouse_hit) {
         p.border_set = 1;
-        p.border = st.highlight;
+        p.border = st.highlight ? st.highlight : UI_HL;
         p.border_px = st.highlight_px > 0 ? st.highlight_px : 2;
     } else if (st.border_set) {
         p.border_set = 1;
@@ -102,7 +103,7 @@ int ui_button(struct ui *u, int x, int y, int w, int h, const char *label, struc
     int ty = y + (h - th) / 2;
     int inset = p.border_set ? p.border_px : 0;
     text_limited(u, tx, ty, label, st.text, scale, x + w - inset);
-    return st.highlighted && in && in->encoder_press && !in->shift;
+    return (st.highlighted && in && in->encoder_press && !in->shift) || mouse_hit;
 }
 
 void ui_highlight(struct ui *u, int x, int y, int w, int h, uint32_t color, int thickness) {

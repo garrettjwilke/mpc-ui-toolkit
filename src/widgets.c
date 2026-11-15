@@ -35,18 +35,30 @@ int ui_soft_keys(struct ui *u, int x, int y, int w, int h, const char *labels[3]
                  struct ui_soft_style st, const struct input *in, struct ui_soft_state *ks) {
     int pressed = -1;
     int lit[3] = {0, 0, 0};
+    int mouse_edge[3] = {0, 0, 0};
+    int mouse_hold[3] = {0, 0, 0};
+    if (in) {
+        for (int i = 0; i < 3; i++) {
+            int cx, cw;
+            third(x, w, st.gap, i, &cx, &cw);
+            if (ui_mouse_in_rect(in, cx, y, cw, h)) {
+                if (in->mouse_down) mouse_edge[i] = 1;
+                if (in->mouse_held) mouse_hold[i] = 1;
+            }
+        }
+    }
     if (st.feedback == UI_SOFT_STICKY) {
         if (in && active) {
-            if (input_down(in, IN_B1)) *active = 0, pressed = 0;
-            if (input_down(in, IN_B2)) *active = 1, pressed = 1;
-            if (input_down(in, IN_B3)) *active = 2, pressed = 2;
+            if (input_down(in, IN_B1) || mouse_edge[0]) *active = 0, pressed = 0;
+            if (input_down(in, IN_B2) || mouse_edge[1]) *active = 1, pressed = 1;
+            if (input_down(in, IN_B3) || mouse_edge[2]) *active = 2, pressed = 2;
         }
         int on = active ? *active : 0;
         if (on >= 0 && on < 3) lit[on] = 1;
     } else if (in || ks) {
         for (int i = 0; i < 3; i++) {
-            int edge = in && input_down(in, soft_button[i]);
-            int held = in && ((in->held >> soft_button[i]) & 1);
+            int edge = (in && input_down(in, soft_button[i])) || mouse_edge[i];
+            int held = (in && ((in->held >> soft_button[i]) & 1)) || mouse_hold[i];
             if (edge) {
                 pressed = i;
                 if (active) *active = i;
@@ -98,14 +110,35 @@ void ui_knobs(struct ui *u, int x, int y, int w, int h, const char *names[3], fl
               struct ui_knob_style st, const struct input *in, struct ui_knob_state *ks) {
     if (!ks || !norm) return;
     if (ks->focus < 0 || ks->focus > 2) ks->focus = 0;
+    float step = st.step > 0 ? st.step : 0.01f;
     if (in) {
         if (in->encoder) ks->focus = wrap(ks->focus + in->encoder, 3);
         if (input_down(in, IN_PLUS) || input_down(in, IN_MINUS)) {
-            float dir = input_down(in, IN_PLUS) ? st.step : -st.step;
+            float dir = input_down(in, IN_PLUS) ? step : -step;
             norm[ks->focus] = clampf(norm[ks->focus] + dir);
             ks->engaged[ks->focus] = 0;
         }
         for (int k = 0; k < 3; k++) {
+            int cx, cw;
+            third(x, w, st.gap, k, &cx, &cw);
+            if (ui_mouse_in_rect(in, cx, y, cw, h)) {
+                if (in->mouse_down) {
+                    ks->focus = k;
+                    if (in->mouse_x < cx + 18) norm[k] = clampf(norm[k] - step);
+                    else if (in->mouse_x >= cx + cw - 18) norm[k] = clampf(norm[k] + step);
+                    ks->engaged[k] = 0;
+                }
+                if (in->mouse_wheel != 0) {
+                    ks->focus = k;
+                    norm[k] = clampf(norm[k] + in->mouse_wheel * step);
+                    ks->engaged[k] = 0;
+                }
+            }
+            if (in->knob_delta[k] != 0) {
+                norm[k] = clampf(norm[k] + in->knob_delta[k] * step);
+                ks->focus = k;
+                ks->engaged[k] = 0;
+            }
             if (!in->knob_moved[k]) continue;
             pickup(&norm[k], &ks->last[k], &ks->engaged[k], in->knob[k]);
             ks->focus = k;
@@ -186,6 +219,14 @@ int ui_list(struct ui *u, int x, int y, int w, int h, const char **rows, int n, 
     if (ls->cursor >= visible) first = ls->cursor - visible + 1;
     int reserve = scroll_reserve(w, h, visible, n);
     int row_w = w - reserve;
+    if (in && n > 0 && in->mouse_down && ui_mouse_in_rect(in, x, y, w, h)) {
+        int rel_row = (in->mouse_y - y) / row_h;
+        int clicked = first + rel_row;
+        if (clicked >= first && clicked < n && clicked < first + visible) {
+            ls->cursor = clicked;
+            hit = clicked;
+        }
+    }
     for (int i = first; i < n && i < first + visible; i++) {
         int yy = y + (i - first) * row_h;
         if (i == ls->cursor) {
@@ -326,16 +367,19 @@ void ui_pads(struct ui *u, int x, int y, int w, int h, uint32_t colors[16], stru
              const struct input *in) {
     if (!colors) return;
     for (int i = 0; i < 16; i++) {
-        int hit = in && in->pad_hit[i] >= 0;
-        if (hit) colors[i] = vel_color(in->pad_hit[i]);
-        uint32_t shown = colors[i];
-        int pressure = -1;
-        if (in && in->pad_down[i]) {
-            pressure = in->pad_pressure[i] >= 0 ? in->pad_pressure[i] : in->pad_at[i];
-            shown = brighten(shown, pressure);
-        }
         int cx, cy, cw, ch;
         pad_cell(x, y, w, h, st.gap, i, &cx, &cy, &cw, &ch);
+        int mhit = in && in->mouse_down && ui_mouse_in_rect(in, cx, cy, cw, ch);
+        int mdown = in && in->mouse_held && ui_mouse_in_rect(in, cx, cy, cw, ch);
+        int hit = (in && in->pad_hit[i] >= 0) || mhit;
+        if (hit) colors[i] = vel_color(mhit ? 100 : in->pad_hit[i]);
+        uint32_t shown = colors[i];
+        int pressure = -1;
+        if ((in && in->pad_down[i]) || mdown) {
+            pressure = (in && in->pad_pressure[i] >= 0) ? in->pad_pressure[i] : (in ? in->pad_at[i] : 64);
+            if (mdown && pressure <= 0) pressure = 64;
+            shown = brighten(shown, pressure);
+        }
         struct ui_paint p = {.fill_set = 1, .fill = shown, .border_set = st.border_px > 0, .border = st.border,
                              .border_px = st.border_px};
         ui_box(u, cx, cy, cw, ch, p);
@@ -392,6 +436,18 @@ struct ui_pad_hit ui_pad_modes(struct ui *u, int x, int y, int w, int h, const i
         tap_of[p] = i;
     }
 
+    int mouse_pad = -1;
+    if (in && in->mouse_down) {
+        for (int p = 0; p < 16; p++) {
+            int cx, cy, cw, ch;
+            pad_cell(x, y, w, h, st.gap, p, &cx, &cy, &cw, &ch);
+            if (ui_mouse_in_rect(in, cx, cy, cw, ch)) {
+                mouse_pad = p;
+                break;
+            }
+        }
+    }
+
     if (in) {
         for (int i = 0; i < nmodes; i++) {
             if (!pad_held(in, modes[i].pad)) continue;
@@ -402,7 +458,7 @@ struct ui_pad_hit ui_pad_modes(struct ui *u, int x, int y, int w, int h, const i
             for (int i = 0; i < n; i++) {
                 int p = group[i];
                 if (p < 0 || p > 15 || role[p] != PAD_GROUP) continue;
-                if (in->pad_hit[p] < 0) continue;
+                if (in->pad_hit[p] < 0 && mouse_pad != p) continue;
                 hit.slot = i;
                 break;
             }
@@ -410,7 +466,7 @@ struct ui_pad_hit ui_pad_modes(struct ui *u, int x, int y, int w, int h, const i
             for (int i = 0; i < ntaps; i++) {
                 int p = taps[i].pad;
                 if (p < 0 || p > 15 || role[p] != PAD_TAP) continue;
-                if (in->pad_hit[p] < 0) continue;
+                if (in->pad_hit[p] < 0 && mouse_pad != p) continue;
                 hit.tap = i;
                 break;
             }
@@ -554,6 +610,14 @@ int ui_menu(struct ui *u, int x, int y, int w, int h, struct ui_menu *m, struct 
         int first = m->cursor >= visible ? m->cursor - visible + 1 : 0;
         int reserve = scroll_reserve(w_in, h_in, visible, n);
         int row_w = w_in - reserve;
+        if (in && in->mouse_down && ui_mouse_in_rect(in, x_in, y_rows, w_in, h_in)) {
+            int rel_row = (in->mouse_y - y_rows) / row_h;
+            int clicked = first + rel_row;
+            if (clicked >= first && clicked < n && clicked < first + visible) {
+                m->cursor = clicked;
+                chosen = m->items[clicked].id;
+            }
+        }
         for (int i = first; i < n && i < first + visible; i++) {
             int yy = y_rows + (i - first) * row_h;
             if (i == m->cursor) {
@@ -874,14 +938,68 @@ void ui_text_editor_clear(struct ui_text_editor *ed) {
     ed->pad_cycle = 0;
 }
 
+int g_ui_text_editor_active = 0;
+
 int ui_text_editor(struct ui *u, int x, int y, int w, int h, struct ui_text_editor *ed,
                    struct ui_text_editor_style st, const struct input *in) {
     if (!u || !ed || !ed->buf) return UI_TEXT_CANCEL;
+    g_ui_text_editor_active = 1;
 
     int status = UI_TEXT_ACTIVE;
 
+    int sk_x = x + 8;
+    int sk_y = y + 6;
+    int sk_w = w - 16;
+    int sk_h = 24;
+    int info_y = sk_y + sk_h + 6;
+    int tb_x = x + 8;
+    int tb_y = info_y + FONT_S_H + 4;
+    int tb_w = w - 16;
+    int tb_h = 24;
+    int grid_x = x + 8;
+    int grid_y = tb_y + tb_h + 6;
+    int grid_w = w - 16;
+    int grid_h = (y + h) - grid_y - 6;
+    int gap = 3;
+
     // Process navigation and input
     if (in) {
+        // Desktop direct keyboard input
+        if (in->key_escape) status = UI_TEXT_CANCEL;
+        if (in->key_return) status = UI_TEXT_OK;
+        if (in->key_backspace) ui_text_editor_delete(ed);
+        for (int ti = 0; ti < (int)sizeof(in->text_input) && in->text_input[ti]; ti++) {
+            char ch = in->text_input[ti];
+            if (ch < 32 || ch > 126) continue;
+            if (ed->sel_start >= 0 && ed->sel_end > ed->sel_start) {
+                ui_text_editor_delete(ed);
+            }
+            if (ed->len < ed->max_len - 1) {
+                if (ed->cursor < 0) ed->cursor = 0;
+                if (ed->cursor > ed->len) ed->cursor = ed->len;
+                memmove(ed->buf + ed->cursor + 1, ed->buf + ed->cursor, (size_t)(ed->len - ed->cursor + 1));
+                ed->buf[ed->cursor] = ch;
+                ed->len++;
+                ed->cursor++;
+                ed->last_pad = -1;
+                ed->pad_cycle = 0;
+            }
+        }
+
+        // Mouse click on text input box positions cursor
+        if (in->mouse_down && ui_mouse_in_rect(in, tb_x, tb_y, tb_w, tb_h)) {
+            int tx = tb_x + 8;
+            int cpos = (in->mouse_x - tx + FONT_S_W / 2) / FONT_S_W;
+            if (cpos < 0) cpos = 0;
+            if (cpos > ed->len) cpos = ed->len;
+            ed->cursor = cpos;
+            ed->sel_anchor = -1;
+            ed->sel_start = -1;
+            ed->sel_end = -1;
+            ed->last_pad = -1;
+            ed->pad_cycle = 0;
+        }
+
         // Navigation: encoder wheel and - / + buttons
         int step = in->encoder;
         if (input_down(in, IN_PLUS)) step++;
@@ -925,14 +1043,23 @@ int ui_text_editor(struct ui *u, int x, int y, int w, int h, struct ui_text_edit
             ui_text_editor_delete(ed);
         }
 
+        int sk_click[3] = {0, 0, 0};
+        if (in->mouse_down) {
+            for (int i = 0; i < 3; i++) {
+                int bx, bw;
+                third(sk_x, sk_w, 4, i, &bx, &bw);
+                if (ui_mouse_in_rect(in, bx, sk_y, bw, sk_h)) sk_click[i] = 1;
+            }
+        }
+
         // Soft buttons B1, B2, B3 (placed at the top of the screen)
         if (in->shift) {
-            if (input_down(in, IN_B1)) ui_text_editor_cut(ed);
-            if (input_down(in, IN_B2)) ui_text_editor_copy(ed);
-            if (input_down(in, IN_B3)) ui_text_editor_paste(ed);
+            if (input_down(in, IN_B1) || sk_click[0]) ui_text_editor_cut(ed);
+            if (input_down(in, IN_B2) || sk_click[1]) ui_text_editor_copy(ed);
+            if (input_down(in, IN_B3) || sk_click[2]) ui_text_editor_paste(ed);
         } else {
-            if (input_down(in, IN_B1)) status = UI_TEXT_CANCEL;
-            if (input_down(in, IN_B2)) {
+            if (input_down(in, IN_B1) || sk_click[0]) status = UI_TEXT_CANCEL;
+            if (input_down(in, IN_B2) || sk_click[1]) {
                 // B2 toggles T9 predictive text mode
                 int new_val = !(ed->t9 || ed->t9_mode || ed->t9_enabled || ed->predictive);
                 ed->t9 = new_val;
@@ -940,7 +1067,7 @@ int ui_text_editor(struct ui *u, int x, int y, int w, int h, struct ui_text_edit
                 ed->t9_enabled = new_val;
                 ed->predictive = new_val;
             }
-            if (input_down(in, IN_B3)) status = UI_TEXT_OK;
+            if (input_down(in, IN_B3) || sk_click[2]) status = UI_TEXT_OK;
         }
 
         // Encoder press: append / insert character space at cursor and advance cursor
@@ -969,9 +1096,12 @@ int ui_text_editor(struct ui *u, int x, int y, int w, int h, struct ui_text_edit
             }
         }
 
-        // Pad hits
+        // Pad hits (physical pads or clicking the 4x4 grid on screen)
         for (int p = 0; p < 16; p++) {
-            if (in->pad_hit[p] < 0) continue;
+            int cx, cy, cw, ch;
+            pad_cell(grid_x, grid_y, grid_w, grid_h, gap, p, &cx, &cy, &cw, &ch);
+            int mhit = in->mouse_down && ui_mouse_in_rect(in, cx, cy, cw, ch);
+            if (in->pad_hit[p] < 0 && !mhit) continue;
             int shift = in->shift;
 
             if (p == 12) {
@@ -1066,11 +1196,6 @@ int ui_text_editor(struct ui *u, int x, int y, int w, int h, struct ui_text_edit
     ui_box(u, x, y, w, h, panel);
 
     // 1. Soft Keys Bar (at the top of the screen)
-    int sk_x = x + 8;
-    int sk_y = y + 6;
-    int sk_w = w - 16;
-    int sk_h = 24;
-
     const char *labels[3];
     if (in && in->shift) {
         labels[0] = "B1: CUT";
@@ -1085,7 +1210,7 @@ int ui_text_editor(struct ui *u, int x, int y, int w, int h, struct ui_text_edit
     for (int i = 0; i < 3; i++) {
         int bx, bw;
         third(sk_x, sk_w, 4, i, &bx, &bw);
-        int down = in && ((in->held >> soft_button[i]) & 1);
+        int down = in && (((in->held >> soft_button[i]) & 1) || (in->mouse_held && ui_mouse_in_rect(in, bx, sk_y, bw, sk_h)));
         struct ui_paint bp = {
             .fill_set = 1, .fill = down ? st.highlight : st.pad_fill,
             .border_set = 1, .border = st.border, .border_px = 1
@@ -1095,7 +1220,6 @@ int ui_text_editor(struct ui *u, int x, int y, int w, int h, struct ui_text_edit
     }
 
     // 2. Title and Length Counter
-    int info_y = sk_y + sk_h + 6;
     ui_text(u, x + 10, info_y, ed->title ? ed->title : "TEXT INPUT", st.title, 1);
 
     char count_str[16];
@@ -1104,11 +1228,6 @@ int ui_text_editor(struct ui *u, int x, int y, int w, int h, struct ui_text_edit
     ui_text(u, x + w - 10 - cw, info_y, count_str, 0x8890a0, 1);
 
     // 3. Text Input Box
-    int tb_x = x + 8;
-    int tb_y = info_y + FONT_S_H + 4;
-    int tb_w = w - 16;
-    int tb_h = 24;
-
     struct ui_paint tbp = {
         .fill_set = 1, .fill = st.text_box,
         .border_set = 1, .border = st.highlight, .border_px = 1
@@ -1147,18 +1266,12 @@ int ui_text_editor(struct ui *u, int x, int y, int w, int h, struct ui_text_edit
     }
 
     // 4. 4x4 Pad Grid Legend (at the bottom of the screen)
-    int grid_x = x + 8;
-    int grid_y = tb_y + tb_h + 6;
-    int grid_w = w - 16;
-    int grid_h = (y + h) - grid_y - 6;
-    int gap = 3;
-
     unsigned lit = 0;
     for (int p = 0; p < 16; p++) {
         int cx, cy, cw, ch;
         pad_cell(grid_x, grid_y, grid_w, grid_h, gap, p, &cx, &cy, &cw, &ch);
 
-        int hit = in && (in->pad_down[p] || in->pad_hit[p] >= 0);
+        int hit = in && (in->pad_down[p] || in->pad_hit[p] >= 0 || (in->mouse_held && ui_mouse_in_rect(in, cx, cy, cw, ch)));
         int is_last = (ed->last_pad == p);
 
         uint32_t pad_bg = hit ? st.pad_active : (is_last ? 0x282c3c : st.pad_fill);
@@ -1311,11 +1424,10 @@ int ui_checkbox(struct ui *u, int x, int y, int w, int h, const char *label, int
     uint32_t fill_c = st.fill ? st.fill : 0x223040;
 
     int changed = 0;
-    if (focused && in && !in->shift) {
-        if (in->encoder_press || input_down(in, IN_PLUS) || input_down(in, IN_MINUS)) {
-            *value = !*value;
-            changed = 1;
-        }
+    int mhit = in && in->mouse_down && ui_mouse_in_rect(in, x, y, w, row_h);
+    if ((focused && in && !in->shift && (in->encoder_press || input_down(in, IN_PLUS) || input_down(in, IN_MINUS))) || mhit) {
+        *value = !*value;
+        changed = 1;
     }
 
     if (focused) fill_row(u, x, y, w, row_h, fill_c);
@@ -1368,6 +1480,18 @@ int ui_checkboxes(struct ui *u, int x, int y, int w, int h, const char **labels,
     int reserve = scroll_reserve(w, h, visible, n);
     int row_w = w - reserve;
 
+    if (in && in->mouse_down && ui_mouse_in_rect(in, x, y, w, h)) {
+        int rel_row = (in->mouse_y - y) / row_h;
+        int clicked = first + rel_row;
+        if (clicked >= first && clicked < n && clicked < first + visible) {
+            cs->cursor = clicked;
+            if (values) {
+                values[clicked] = !values[clicked];
+                changed = clicked;
+            }
+        }
+    }
+
     for (int i = first; i < n && i < first + visible; i++) {
         int yy = y + (i - first) * row_h;
         int focused = (i == cs->cursor);
@@ -1403,10 +1527,9 @@ int ui_radio(struct ui *u, int x, int y, int w, int h, const char *label, int *s
     uint32_t fill_c = st.fill ? st.fill : 0x223040;
 
     int changed = 0;
-    if (focused && in && !in->shift) {
-        if (in->encoder_press || input_down(in, IN_PLUS) || input_down(in, IN_MINUS)) {
-            if (*selected != option_value) { *selected = option_value; changed = 1; }
-        }
+    int mhit = in && in->mouse_down && ui_mouse_in_rect(in, x, y, w, row_h);
+    if ((focused && in && !in->shift && (in->encoder_press || input_down(in, IN_PLUS) || input_down(in, IN_MINUS))) || mhit) {
+        if (*selected != option_value) { *selected = option_value; changed = 1; }
     }
 
     if (focused) fill_row(u, x, y, w, row_h, fill_c);
@@ -1464,6 +1587,17 @@ int ui_radios(struct ui *u, int x, int y, int w, int h, const char **labels, int
     int reserve = scroll_reserve(w, h, visible, n);
     int row_w = w - reserve;
 
+    if (in && in->mouse_down && ui_mouse_in_rect(in, x, y, w, h)) {
+        int rel_row = (in->mouse_y - y) / row_h;
+        int clicked = first + rel_row;
+        if (clicked >= first && clicked < n && clicked < first + visible) {
+            rs->cursor = clicked;
+            rs->selected = clicked;
+            if (selected) *selected = clicked;
+            changed_index = clicked;
+        }
+    }
+
     for (int i = first; i < n && i < first + visible; i++) {
         int yy = y + (i - first) * row_h;
         int focused = (i == rs->cursor);
@@ -1498,7 +1632,10 @@ int ui_slider(struct ui *u, int x, int y, int w, int h, const char *label, float
     int knob_w = st.knob_w > 0 ? st.knob_w : 8;
 
     int changed = 0;
-    if (focused && in) {
+    if (in && (in->mouse_down || in->mouse_held) && ui_mouse_in_rect(in, x, y, w, h) && w > 0) {
+        float nv = clampf((float)(in->mouse_x - x) / (float)w);
+        if (nv != *value) { *value = nv; changed = 1; }
+    } else if (focused && in) {
         if (in->encoder) { *value += in->encoder * step; changed = 1; }
         if (input_down(in, IN_PLUS)) { *value += step; changed = 1; }
         if (input_down(in, IN_MINUS)) { *value -= step; changed = 1; }
@@ -1568,6 +1705,17 @@ int ui_sliders(struct ui *u, int x, int y, int w, int h, const char **labels, fl
 
     for (int i = 0; i < n; i++) {
         int yy = y + i * row_h;
+        int tx = x + 80;
+        int tw = w - 80;
+        if (tw < 20) { tx = x; tw = w; }
+        if (in && (in->mouse_down || in->mouse_held) && ui_mouse_in_rect(in, x, yy, w, row_h)) {
+            ss->focus = i;
+            if (values && tw > 0) {
+                float nv = clampf((float)(in->mouse_x - tx) / (float)tw);
+                values[i] = nv;
+                changed = i;
+            }
+        }
         int focused = (i == ss->focus);
         if (values) {
             if (values[i] < 0) values[i] = 0;
@@ -1575,9 +1723,6 @@ int ui_sliders(struct ui *u, int x, int y, int w, int h, const char **labels, fl
         }
         float v = values ? values[i] : 0;
         if (labels && labels[i]) ui_text(u, x, yy, labels[i], focused ? hl_c : text_c, 1);
-        int tx = x + 80;
-        int tw = w - 80;
-        if (tw < 20) { tx = x; tw = w; }
         int ty = yy + FONT_S_H + 2;
         struct ui_paint tp = {.fill_set = 1, .fill = track_c};
         ui_box(u, tx, ty, tw, track_h, tp);
